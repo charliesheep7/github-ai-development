@@ -13,6 +13,10 @@ function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
 
+export function headSha(cwd = process.cwd()) {
+  return git(['rev-parse', 'HEAD'], cwd);
+}
+
 // A marker committed by mistake must not switch off saving for every later run.
 function isTracked(path, cwd) {
   try {

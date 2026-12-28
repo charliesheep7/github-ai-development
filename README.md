@@ -221,7 +221,7 @@ Erreicht der PR `ai:ready-to-merge`, legt der Workflow für jedes offene Follow-
 
 Der Reviewer geht jeden Hinweis im Testbericht und jedes nicht abgehakte Akzeptanzkriterium einzeln durch. Ein nicht oder nur teilweise erfülltes Kriterium ist immer ein Pflicht-Finding, auch wenn alle Tests grün sind. Außerdem nennt er mindestens einen nicht getesteten Fall oder begründet, warum es keinen gibt. Der Security Reviewer tut das für Sicherheitsfälle.
 
-Beide führen alle `checks` selbst aus. Lässt sich ein Check nicht ausführen (z. B. weil die lokale Datenbank nicht läuft), melden sie `blocked` statt `approved`. Das Issue wartet dann mit `ai:needs-human`, und die Rolle nennt in einem Issue-Kommentar den Check, die Fehlermeldung und was zu tun ist. Ein Kommentar am Issue startet dieselbe Rolle neu, ohne die Iteration zu erhöhen. Gibt es außerdem Pflicht-Findings, geht der PR wie gewohnt an den Entwickler zurück.
+Beide führen alle `checks` selbst aus. Suiten aus `ci_checks` führen sie nicht aus, sondern bewerten das Ergebnis der CI (siehe [Volle Testsuiten in der CI](#volle-testsuiten-in-der-ci)). Lässt sich ein Check nicht ausführen (z. B. weil die lokale Datenbank nicht läuft), melden sie `blocked` statt `approved`. Das Issue wartet dann mit `ai:needs-human`, und die Rolle nennt in einem Issue-Kommentar den Check, die Fehlermeldung und was zu tun ist. Ein Kommentar am Issue startet dieselbe Rolle neu, ohne die Iteration zu erhöhen. Gibt es außerdem Pflicht-Findings, geht der PR wie gewohnt an den Entwickler zurück.
 
 ### Labels als State Machine
 
@@ -397,11 +397,28 @@ jobs:
 - `route` entscheidet, was ein Ereignis bedeutet. Alles ohne Agent (Init, Freigabe, Antworten, Start des nächsten Split-Teils) erledigt es selbst. Soll ein Agent laufen, checkt es den Issue-Branch aus und setzt `run` auf `true`.
 - `run` startet den Agenten der aktuellen Phase und wertet sein Ergebnis aus. Ist ein Setup-Schritt des Projekts fehlgeschlagen (`job_status` ist nicht `success`), startet kein Agent, und das Issue bekommt `ai:failed`. Bricht der Agent ohne gültiges Ergebnis ab (z. B. am Turn-Limit), sichert `run` seine unfertigen Änderungen als `wip:`-Commit auf dem Issue-Branch, damit ein neuer Versuch dort weitermacht, und der Workflow-Lauf wird rot. Der Fortschritt des Agenten (Texte und Tool-Aufrufe) erscheint live im Log; der komplette Verlauf liegt als `claude-stream.jsonl` im Artifact.
 - `checks`: die Prüfbefehle des Projekts, einer pro Zeile, als einfache Befehle ohne `&&` oder Pipes. Developer, Tester, Reviewer und Security Reviewer führen sie aus, sie stehen in deren Prompt.
+- `ci_checks` (optional): Namen von CI-Jobs, die die vollen Testsuiten bei jedem Push in einen PR ausführen, einer pro Zeile (siehe [Volle Testsuiten in der CI](#volle-testsuiten-in-der-ci)).
+- `ci_wait_minutes` (Standard `60`): wie lange Reviewer und Security Reviewer auf diese Jobs warten. Die Wartezeit zählt zum `timeout-minutes` des Jobs.
 - `tools`: zusätzliche Werkzeuge für Developer und Tester in Claude-Code-Syntax. Reviewer und Security Reviewer bekommen nur die `checks`-Befehle.
 - `skip_bug_approval`: `'true'` lässt bei reproduzierbaren Bugs die Freigabe entfallen (Standard `'false'`, siehe [Bugs](#bugs)).
 - `allow_split` (Standard `'false'`): mit `'true'` splittet der Requirements Engineer zu große Issues selbst in eine Kette von Issues (siehe [Freigabe der Anforderungen](#freigabe-der-anforderungen)).
 - Die Setup-Schritte müssen alles starten, was die `checks` brauchen (z. B. eine lokale Datenbank), und zwar für alle Rollen. Reviewer und Security Reviewer können Dienste nicht selbst starten. Fehlt etwas, melden sie `blocked` (siehe [Review: Testbericht und blockierte Checks](#review-testbericht-und-blockierte-checks)).
 - Projektkonventionen (Sprache, Framework, wie ein fehlendes Projektgerüst angelegt wird, wie lokale Dienste gestartet werden) gehören in die `CLAUDE.md` des Projekts. Claude Code liest sie automatisch.
+
+### Volle Testsuiten in der CI
+
+Ohne `ci_checks` führen vier Rollen dieselben vollen Testsuiten aus. Bei großen Projekten kostet das viel Zeit und Rechenleistung. Mit `ci_checks` laufen sie nur einmal pro Push in einem eigenen CI-Job:
+
+- In `checks` bleiben nur schnelle Befehle (z. B. Lint). Developer und Tester führen zusätzlich gezielt die Tests zu ihrer Änderung aus und warten nicht auf die CI.
+- Reviewer und Security Reviewer starten erst, wenn alle Jobs zum aktuellen Commit fertig sind. Sie bekommen die Ergebnisse und bei Fehlern das Ende des Logs in ihren Prompt. Ein fehlgeschlagener Job ist ein Pflicht-Finding.
+- Gibt es kein verwertbares Ergebnis (Job abgebrochen, übersprungen, nicht gestartet oder nicht rechtzeitig fertig), startet kein Agent, und das Issue bekommt `ai:failed`. Danach den CI-Job erneut ausführen und das Label der Phase wieder setzen.
+
+Voraussetzungen:
+
+- Der CI-Job reagiert auf `pull_request` (auch bei Entwürfen) und hat genau den eingetragenen `name`. Bei Merge-Konflikten startet GitHub ihn nicht.
+- Er läuft auf einem anderen Runner als die Agenten. Sonst wartet der Reviewer auf einen Job, der erst nach ihm starten kann.
+- Der AI-Development-Workflow hat `permissions` mit `contents: read`, `checks: read` und `actions: read`. Gelesen wird mit dem `GITHUB_TOKEN` des Workflows, nicht mit dem PAT.
+- Damit die Fehler am Ende des Logs stehen, sollte der Job am Schluss nur die fehlgeschlagenen Tests ausgeben. Der Prompt enthält die letzten 200 Zeilen.
 
 ### Voraussetzungen
 

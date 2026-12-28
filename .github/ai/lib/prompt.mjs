@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROLES, commentHeader } from './model.mjs';
+import { ciPrompt } from './ci.mjs';
 
 // Appended to the Requirements Engineer's prompt when the project sets allow_split: 'true'.
 export const SPLIT_TEXT = `# Split of large issues
@@ -53,6 +54,8 @@ export function buildPrompt(phase, ctx, rolesDir) {
   const bugText = ctx.bug && existsSync(bugFile) ? [readFileSync(bugFile, 'utf8')] : [];
   if (phase === 'requirements' && ctx.bug && ctx.skipBugApproval) bugText.push(SKIP_APPROVAL);
   const extra = [];
+  const ciText = ciPrompt(phase, ctx.ciChecks, ctx.ci);
+  if (ciText) extra.push(ciText);
   if (phase === 'requirements' && ctx.allowSplit) extra.push(ctx.splitDone ? SPLIT_DONE_TEXT : SPLIT_TEXT);
 
   return [common, roleText, ...bugText, context, ...extra].join('\n\n');
