@@ -65,7 +65,7 @@ function runRequirements({ label, skip, liveLabel = label }) {
     writeFileSync(join(dir, 'issue.json'), JSON.stringify({ body, labels: [{ name: liveLabel }] }));
     writeFileSync(join(dir, 'event.json'), JSON.stringify({ issue: { number: 1, labels: [{ name: label }] } }));
     writeFileSync(join(dir, '.ai-result.json'), JSON.stringify({ status: 'done', summary: 'x', reproductionComplete: true }));
-    writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$*" >> "${dir}/log"\ncase "$*" in "issue view"*) cat "${dir}/issue.json";; *list*) echo '[]';; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\ncat > /dev/null\necho "$*" >> "${dir}/log"\ncase "$*" in "issue view"*) cat "${dir}/issue.json";; *list*) echo '[]';; esac\n`, { mode: 0o755 });
     const env = {
       ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_EVENT_PATH: join(dir, 'event.json'),
       GITHUB_OUTPUT: '', GITHUB_REPOSITORY: 'me/sandbox', RUNNER_TEMP: dir,
