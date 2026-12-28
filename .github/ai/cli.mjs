@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Entry point for the AI Development workflow.
-// Usage: node cli.mjs <route|init|prompt|tools|finish|resume|approve|revise|chain> [phase] [issue]
-// Project inputs come from the environment: AI_CHECKS, AI_TOOLS, AI_JOB_STATUS, AI_SETUP_ERROR, AI_SKIP_BUG_APPROVAL, AI_ALLOW_SPLIT.
-import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
+// Usage: node cli.mjs <route|init|ci|prompt|tools|finish|resume|approve|revise|chain> [phase] [issue]
+// Project inputs come from the environment: AI_CHECKS, AI_CI_CHECKS, AI_CI_WAIT_MINUTES, AI_TOOLS, AI_JOB_STATUS, AI_SETUP_ERROR, AI_SKIP_BUG_APPROVAL, AI_ALLOW_SPLIT.
+import { readFileSync, writeFileSync, appendFileSync, existsSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROLES, PHASES, labelFor } from './lib/model.mjs';
@@ -15,7 +15,8 @@ import { parseChecks, parseTools, toolsFor } from './lib/tools.mjs';
 import { usageFromClaude, readUsage, writeUsage } from './lib/usage.mjs';
 import { writeStatus } from './lib/status.mjs';
 import { shouldSaveWip, wipCommitMessage, agentStopReason } from './lib/wip.mjs';
-import { saveWip } from './lib/git.mjs';
+import { saveWip, headSha } from './lib/git.mjs';
+import { CI_PHASES, waitForChecks, logExcerpt } from './lib/ci.mjs';
 import {
   mergeFollowUps, readFollowUps, writeFollowUps, publishable, searchQuery, findDuplicate,
   issueDraft, duplicateComment, readCriteria, closingComment, PROPOSED_LABEL,
@@ -105,6 +106,34 @@ function cmdInit(issue) {
   github.addLabel(issue, labelFor('requirements'));
 }
 
+const ciFile = () => join(process.env.RUNNER_TEMP ?? '.', 'ci-results.json');
+
+// Before a reviewer starts: wait for the CI jobs of the commit and store their results for the prompt.
+async function cmdCi(phase) {
+  rmSync(ciFile(), { force: true });
+  const names = parseChecks(process.env.AI_CI_CHECKS);
+  if (!names.length || !CI_PHASES.includes(phase)) return;
+  const minutes = Number(process.env.AI_CI_WAIT_MINUTES || 60);
+  if (!(minutes > 0)) throw new Error(`Invalid value "${process.env.AI_CI_WAIT_MINUTES}" for input "ci_wait_minutes"`);
+  const sha = headSha();
+  log(`waiting for CI of ${sha}`);
+  const results = await waitForChecks(names, {
+    fetchRuns: () => github.checkRuns(sha),
+    sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+    now: Date.now,
+    waitMs: minutes * 60_000,
+    log,
+  });
+  for (const r of results.filter((x) => x.result === 'failure')) {
+    try {
+      r.log = logExcerpt(github.jobLog(r.id));
+    } catch (e) {
+      log(`could not read the log of "${r.name}": ${e.message}`);
+    }
+  }
+  writeFileSync(ciFile(), JSON.stringify({ sha, results }));
+}
+
 function cmdPrompt(phase, issue) {
   const state = readState(issueBody(issue));
   const { bug, skipApproval } = runBugMode();
@@ -114,6 +143,8 @@ function cmdPrompt(phase, issue) {
     branch: branchFor(issue),
     iteration: state?.iteration ?? 0,
     checks: parseChecks(process.env.AI_CHECKS),
+    ciChecks: parseChecks(process.env.AI_CI_CHECKS),
+    ci: existsSync(ciFile()) ? JSON.parse(readFileSync(ciFile(), 'utf8')) : null,
     bug,
     skipBugApproval: skipApproval,
     allowSplit: process.env.AI_ALLOW_SPLIT === 'true',
@@ -341,6 +372,7 @@ const [command, ...args] = process.argv.slice(2);
 const commands = {
   route: () => cmdRoute(),
   init: () => cmdInit(Number(args[0])),
+  ci: () => cmdCi(args[0]),
   prompt: () => cmdPrompt(args[0], Number(args[1])),
   tools: () => cmdTools(args[0]),
   finish: () => cmdFinish(args[0], Number(args[1])),
@@ -358,4 +390,10 @@ if (!commands[command]) {
   console.error(`Unknown command "${command}". Use one of: ${Object.keys(commands).join(', ')}`);
   process.exit(2);
 }
-commands[command]();
+try {
+  await commands[command]();
+} catch (e) {
+  // The run action shows this line as the reason, see "Check preconditions".
+  if (command === 'ci' && process.env.RUNNER_TEMP) writeFileSync(join(process.env.RUNNER_TEMP, 'ci-error.txt'), e.message);
+  throw e;
+}

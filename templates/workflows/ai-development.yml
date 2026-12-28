@@ -63,6 +63,11 @@ jobs:
           checks: |
             flutter analyze
             flutter test
+          # Heavy test suites can run in CI on another runner instead (job names, one per line). Then leave them out
+          # of checks; the reviewers wait for the jobs and get the results. Also set the permissions
+          # "checks: read" and "actions: read" above.
+          # ci_checks: |
+          #   Full test suite
           # Bugs (label "bug") with a complete reproduction may start without /approve:
           # skip_bug_approval: 'true'
           # Extra tools for Developer and Tester (Claude Code syntax). The reviewers never get them.

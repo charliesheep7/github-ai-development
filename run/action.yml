@@ -23,6 +23,18 @@ inputs:
   checks:
     description: The project's check commands, one per line (e.g. lint and test). Developer, Tester, Reviewer and Security Reviewer run them and may execute exactly these.
     required: true
+  ci_checks:
+    description: >-
+      Names of CI jobs that run the project's full test suites for every push to a pull request, one per line (the job's "name").
+      If set, no agent runs the full suites: Developer and Tester run only the tests of their change, and Reviewer and
+      Security Reviewer start when these jobs are finished and get their results. The jobs must use another runner than
+      the agents, otherwise they wait for each other. Needs the job permissions "checks: read" and "actions: read".
+    required: false
+    default: ''
+  ci_wait_minutes:
+    description: How long the reviewers wait for the jobs in ci_checks. Counts towards the job's timeout-minutes.
+    required: false
+    default: '60'
   tools:
     description: Additional Claude Code tool rules for Developer and Tester, separated by commas or newlines, e.g. "Bash(npm:*),Bash(node:*)". Never given to the Reviewer or Security Reviewer.
     required: false
@@ -56,6 +68,10 @@ runs:
         PHASE: ${{ steps.route.outputs.phase }}
         AI_TOOLS: ${{ inputs.tools }}
         AI_CHECKS: ${{ inputs.checks }}
+        AI_CI_CHECKS: ${{ inputs.ci_checks }}
+        AI_CI_WAIT_MINUTES: ${{ inputs.ci_wait_minutes }}
+        # Not github_token: fine-grained tokens cannot read check runs.
+        CI_TOKEN: ${{ github.token }}
       run: |
         stop() {
           echo "::error::$1"
@@ -69,6 +85,8 @@ runs:
           stop "Neither claude_code_oauth_token nor anthropic_api_key is set"
         elif ! err=$("${AI_NODE:-node}" "$GITHUB_ACTION_PATH/../.github/ai/cli.mjs" tools "$PHASE" 2>&1 >/dev/null); then
           stop "Invalid action input: $(printf '%s' "$err" | grep -m1 '^Error' || echo 'see log')"
+        elif ! "${AI_NODE:-node}" "$GITHUB_ACTION_PATH/../.github/ai/cli.mjs" ci "$PHASE"; then
+          stop "$(head -n 1 "$RUNNER_TEMP/ci-error.txt" 2>/dev/null || echo 'Could not read the CI checks, see log')"
         else
           echo "agent=true" >> "$GITHUB_OUTPUT"
         fi
@@ -86,6 +104,7 @@ runs:
         PHASE: ${{ steps.route.outputs.phase }}
         ISSUE: ${{ steps.route.outputs.issue }}
         AI_CHECKS: ${{ inputs.checks }}
+        AI_CI_CHECKS: ${{ inputs.ci_checks }}
         AI_SKIP_BUG_APPROVAL: ${{ inputs.skip_bug_approval }}
         AI_ALLOW_SPLIT: ${{ inputs.allow_split }}
       run: ${AI_NODE:-node} "$GITHUB_ACTION_PATH/../.github/ai/cli.mjs" prompt "$PHASE" "$ISSUE"

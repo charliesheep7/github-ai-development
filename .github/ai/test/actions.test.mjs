@@ -15,12 +15,19 @@ test('route action declares its input and outputs', () => {
 test('run action declares all inputs', () => {
   const y = read('run/action.yml');
   assert.match(y, /using: composite/);
-  for (const k of ['github_token:', 'job_status:', 'claude_code_oauth_token:', 'anthropic_api_key:', 'checks:', 'tools:']) assert.ok(y.includes(k), k);
+  for (const k of ['github_token:', 'job_status:', 'claude_code_oauth_token:', 'anthropic_api_key:', 'checks:', 'ci_checks:', 'ci_wait_minutes:', 'tools:']) assert.ok(y.includes(k), k);
 });
 
 test('actions contain nothing project-specific and the reusable workflow is gone', () => {
   for (const f of ['route/action.yml', 'run/action.yml']) assert.doesNotMatch(read(f), /flutter|dart|supabase|teamworktime/i, f);
   assert.ok(!existsSync(repoPath('.github/workflows/orchestrate.yml')));
+});
+
+test('run action reads CI with the workflow token before the agent starts and fails without a result', () => {
+  const y = read('run/action.yml');
+  assert.ok(y.includes('CI_TOKEN: ${{ github.token }}'));
+  assert.ok(y.indexOf('cli.mjs" ci "$PHASE"') < y.indexOf('name: Run agent'));
+  assert.match(y, /cli\.mjs" ci "\$PHASE"; then\n\s+stop /);
 });
 
 test('composite steps do not use continue-on-error', () => {

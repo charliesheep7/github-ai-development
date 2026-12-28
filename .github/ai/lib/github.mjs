@@ -76,6 +76,23 @@ export function createIssue(title, body, labels = []) {
   return Number(match[1]);
 }
 
+// Check runs and job logs are read with the workflow's own token (CI_TOKEN, needs checks: read and
+// actions: read), because fine-grained tokens cannot read check runs.
+function ghCi(args) {
+  const env = { ...process.env, GH_TOKEN: process.env.CI_TOKEN || process.env.GH_TOKEN };
+  return execFileSync('gh', args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 256 * 1024 * 1024 });
+}
+
+export function checkRuns(sha) {
+  const out = ghCi(['api', '--paginate', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100`, '--jq', '.check_runs[] | {id, name, status, conclusion, html_url, app: {slug: .app.slug}}']);
+  return out.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
+// For GitHub Actions, the id of a check run is the id of its job.
+export function jobLog(id) {
+  return ghCi(['api', `repos/${process.env.GITHUB_REPOSITORY}/actions/jobs/${id}/logs`]);
+}
+
 export function commentPr(nr, text) {
   gh(['pr', 'comment', String(nr), ...repoArgs(), '--body-file', '-'], text);
 }
