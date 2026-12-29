@@ -9,6 +9,14 @@ inputs:
   github_token:
     description: Token for checkout, gh and push (e.g. a fine-grained PAT with Contents, Issues and Pull requests read/write on the project).
     required: true
+  ci_checks:
+    description: >-
+      Same value as the input of the "run" action. If set, Reviewer and Security Reviewer do not wait on the runner while
+      these jobs are running: "run" is "false", and the phase starts when the CI workflow has finished. The workflow must
+      listen to workflow_run (completed) of every workflow with these jobs. Needs the job permissions "checks: read"
+      and "actions: read".
+    required: false
+    default: ''
 
 outputs:
   run:
@@ -48,6 +56,9 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}
+        AI_CI_CHECKS: ${{ inputs.ci_checks }}
+        # Not github_token: fine-grained tokens cannot read check runs.
+        CI_TOKEN: ${{ github.token }}
       run: node "$GITHUB_ACTION_PATH/../.github/ai/cli.mjs" route
 
     - name: Init

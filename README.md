@@ -398,7 +398,7 @@ jobs:
 - `run` startet den Agenten der aktuellen Phase und wertet sein Ergebnis aus. Ist ein Setup-Schritt des Projekts fehlgeschlagen (`job_status` ist nicht `success`), startet kein Agent, und das Issue bekommt `ai:failed`. Bricht der Agent ohne gültiges Ergebnis ab (z. B. am Turn-Limit), sichert `run` seine unfertigen Änderungen als `wip:`-Commit auf dem Issue-Branch, damit ein neuer Versuch dort weitermacht, und der Workflow-Lauf wird rot. Der Fortschritt des Agenten (Texte und Tool-Aufrufe) erscheint live im Log; der komplette Verlauf liegt als `claude-stream.jsonl` im Artifact.
 - `checks`: die Prüfbefehle des Projekts, einer pro Zeile, als einfache Befehle ohne `&&` oder Pipes. Developer, Tester, Reviewer und Security Reviewer führen sie aus, sie stehen in deren Prompt.
 - `ci_checks` (optional): Namen von CI-Jobs, die die vollen Testsuiten bei jedem Push in einen PR ausführen, einer pro Zeile (siehe [Volle Testsuiten in der CI](#volle-testsuiten-in-der-ci)).
-- `ci_wait_minutes` (Standard `60`): wie lange Reviewer und Security Reviewer auf diese Jobs warten. Die Wartezeit zählt zum `timeout-minutes` des Jobs.
+- `ci_wait_minutes` (Standard `60`): wie lange Reviewer und Security Reviewer auf dem Runner auf diese Jobs warten. Bekommt auch `route` die `ci_checks`, ist das kaum noch nötig (siehe [Volle Testsuiten in der CI](#volle-testsuiten-in-der-ci)). Die Wartezeit zählt zum `timeout-minutes` des Jobs.
 - `tools`: zusätzliche Werkzeuge für Developer und Tester in Claude-Code-Syntax. Reviewer und Security Reviewer bekommen nur die `checks`-Befehle.
 - `skip_bug_approval`: `'true'` lässt bei reproduzierbaren Bugs die Freigabe entfallen (Standard `'false'`, siehe [Bugs](#bugs)).
 - `allow_split` (Standard `'false'`): mit `'true'` splittet der Requirements Engineer zu große Issues selbst in eine Kette von Issues (siehe [Freigabe der Anforderungen](#freigabe-der-anforderungen)).
@@ -412,6 +412,22 @@ Ohne `ci_checks` führen vier Rollen dieselben vollen Testsuiten aus. Bei große
 - In `checks` bleiben nur schnelle Befehle (z. B. Lint). Developer und Tester führen zusätzlich gezielt die Tests zu ihrer Änderung aus und warten nicht auf die CI.
 - Reviewer und Security Reviewer starten erst, wenn alle Jobs zum aktuellen Commit fertig sind. Sie bekommen die Ergebnisse und bei Fehlern das Ende des Logs in ihren Prompt. Ein fehlgeschlagener Job ist ein Pflicht-Finding.
 - Gibt es kein verwertbares Ergebnis (Job abgebrochen, übersprungen, nicht gestartet oder nicht rechtzeitig fertig), startet kein Agent, und das Issue bekommt `ai:failed`. Danach den CI-Job erneut ausführen und das Label der Phase wieder setzen.
+
+Damit ein Reviewer in dieser Zeit keinen Runner belegt, bekommt auch `route` die `ci_checks`, und der Workflow reagiert zusätzlich auf `workflow_run`:
+
+```yaml
+on:
+  workflow_run:
+    workflows: [Tests]  # jeder Workflow mit einem Job aus ci_checks
+    types: [completed]
+  schedule:
+    - cron: '23 * * * *'
+```
+
+- Läuft die CI noch, endet der Job sofort, ohne Setup und ohne Agent. Das Issue behält sein Label, und der AI Status zeigt „waiting for CI“.
+- Ist der CI-Workflow fertig, startet die wartende Phase. Das gilt auch, wenn er abgebrochen wurde: Dann bekommt das Issue wie oben `ai:failed`.
+- Die stündliche Kontrolle (`schedule`) fängt Ausfälle ab: Wartet ein Issue noch, obwohl die CI fertig ist, startet sie die Phase. Pro Kontrolle ist das höchstens eine. Läuft die CI nach 4 Stunden immer noch nicht oder nicht zu Ende (z. B. weil ihr Runner aus ist), bekommt das Issue `ai:failed` mit Begründung.
+- `workflow_run` und `schedule` wirken erst, wenn die Workflow-Datei auf dem Standard-Branch liegt. Die eigene `concurrency`-Gruppe und die `if`-Bedingung aus der [Vorlage](templates/workflows/ai-development.yml) übernehmen. Sonst kann das Ende der CI einen wartenden Kommentar verdrängen.
 
 Voraussetzungen:
 

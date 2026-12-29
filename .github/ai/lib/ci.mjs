@@ -3,6 +3,13 @@
 const RUNNING = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 const FAILED = new Set(['failure', 'timed_out']);
 
+// A phase that still waits for unfinished CI after this time is marked as failed (hourly check, event schedule).
+export const MAX_CI_WAIT_HOURS = 4;
+
+export function waitedTooLong(since, now) {
+  return now - Date.parse(since) > MAX_CI_WAIT_HOURS * 3_600_000;
+}
+
 // Only the reviewers need the results; Developer and Tester do not wait for CI.
 export const CI_PHASES = ['review', 'security'];
 
@@ -58,6 +65,27 @@ export async function waitForChecks(names, { fetchRuns, sleep, now, waitMs, miss
     if (elapsed >= waitMs) {
       throw new Error(`CI was not finished after ${Math.round(waitMs / 60_000)} minutes (${last || 'no answer from GitHub'}). Retry the phase when CI is done`);
     }
+    await sleep(pollMs);
+  }
+}
+
+// For the route action: should the phase start now, or wait for CI without holding the runner?
+// true: a check is still queued or running. Everything else (results, no usable result, no answer) is
+// handled by the run action. A check that does not exist yet gets a moment: it may just have been triggered.
+export async function ciStillRunning(names, { fetchRuns, sleep, now, missingMs = 2 * 60_000, pollMs = 10_000, log = () => {} }) {
+  const start = now();
+  for (;;) {
+    let state = null;
+    try {
+      const current = evaluateChecks(names, fetchRuns());
+      state = current.state;
+      log(`CI checks: ${current.results.map((r) => `${r.name}: ${r.conclusion ?? r.result}`).join(', ')}`);
+    } catch (e) {
+      log(`could not read the CI checks: ${e.message}`);
+      return false;
+    }
+    if (state !== 'missing') return state === 'pending';
+    if (now() - start >= missingMs) return false;
     await sleep(pollMs);
   }
 }

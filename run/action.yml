@@ -32,7 +32,7 @@ inputs:
     required: false
     default: ''
   ci_wait_minutes:
-    description: How long the reviewers wait for the jobs in ci_checks. Counts towards the job's timeout-minutes.
+    description: How long the reviewers wait on the runner for the jobs in ci_checks. Counts towards the job's timeout-minutes. Hardly ever needed if the "route" action gets ci_checks as well.
     required: false
     default: '60'
   tools:

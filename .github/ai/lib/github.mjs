@@ -12,6 +12,10 @@ export function getIssue(nr) {
   return { body: data.body ?? '', labels: data.labels.map((l) => l.name), state: data.state, author: data.author?.login ?? null };
 }
 
+export function openIssuesWithLabel(label) {
+  return JSON.parse(gh(['issue', 'list', ...repoArgs(), '--state', 'open', '--label', label, '--json', 'number', '--limit', '100'])).map((i) => i.number);
+}
+
 export function setIssueBody(nr, body) {
   gh(['issue', 'edit', String(nr), ...repoArgs(), '--body-file', '-'], body);
 }

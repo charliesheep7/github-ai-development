@@ -17,6 +17,15 @@ export function headSha(cwd = process.cwd()) {
   return git(['rev-parse', 'HEAD'], cwd);
 }
 
+// Commit of a branch on the remote (as of the last fetch), null if the branch does not exist.
+export function remoteSha(branch, cwd = process.cwd()) {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], { cwd, encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
+
 // A marker committed by mistake must not switch off saving for every later run.
 function isTracked(path, cwd) {
   try {

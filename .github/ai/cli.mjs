@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, appendFileSync, existsSync, rmSync } from 
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROLES, PHASES, labelFor } from './lib/model.mjs';
-import { route, isBug, bugMode, TRIGGER_LABEL } from './lib/route.mjs';
+import { route, isBug, bugMode, issueOfCiRun, eventAfterCi, TRIGGER_LABEL } from './lib/route.mjs';
 import { hasAiBlock, initAiBlock, repairAiBlock, readState, writeState } from './lib/issue-body.mjs';
 import { finishResult } from './lib/result.mjs';
 import { planFinish, planResume, planApprove, planRevise } from './lib/finish.mjs';
@@ -15,8 +15,8 @@ import { parseChecks, parseTools, toolsFor } from './lib/tools.mjs';
 import { usageFromClaude, readUsage, writeUsage } from './lib/usage.mjs';
 import { writeStatus } from './lib/status.mjs';
 import { shouldSaveWip, wipCommitMessage, agentStopReason } from './lib/wip.mjs';
-import { saveWip, headSha } from './lib/git.mjs';
-import { CI_PHASES, waitForChecks, logExcerpt } from './lib/ci.mjs';
+import { saveWip, headSha, remoteSha } from './lib/git.mjs';
+import { CI_PHASES, waitForChecks, ciStillRunning, waitedTooLong, MAX_CI_WAIT_HOURS, logExcerpt } from './lib/ci.mjs';
 import {
   mergeFollowUps, readFollowUps, writeFollowUps, publishable, searchQuery, findDuplicate,
   issueDraft, duplicateComment, readCriteria, closingComment, PROPOSED_LABEL,
@@ -60,15 +60,112 @@ function output(values) {
   }
 }
 
+// AI_EVENT_*: set by the route action when a finished CI run continues a waiting phase, see keepEvent.
 function eventPayload() {
-  return JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+  return JSON.parse(readFileSync(process.env.AI_EVENT_PATH || process.env.GITHUB_EVENT_PATH, 'utf8'));
 }
+
+const eventName = () => process.env.AI_EVENT_NAME || process.env.GITHUB_EVENT_NAME;
 
 const runBugMode = () => bugMode(eventPayload(), process.env.AI_SKIP_BUG_APPROVAL);
 
-function cmdRoute() {
-  const payload = eventPayload();
-  let decision = route(process.env.GITHUB_EVENT_NAME, payload);
+// The label event of the phase with which the issue waits for CI, null if it does not wait. It is kept for
+// the later steps of the job (run action): they must not depend on what the issue looks like by then.
+function waitingEvent(payload, nr) {
+  const { body, labels, state } = getIssue(nr);
+  return eventAfterCi(payload, nr, { labels, state: readState(body), open: state === 'OPEN' });
+}
+
+function keepEvent(event) {
+  const file = join(process.env.RUNNER_TEMP ?? '.', 'ai-event.json');
+  writeFileSync(file, JSON.stringify(event));
+  if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `AI_EVENT_NAME=issues\nAI_EVENT_PATH=${file}\n`);
+}
+
+const ciRunning = (names, sha, options) => ciStillRunning(names, {
+  fetchRuns: () => github.checkRuns(sha),
+  sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  now: Date.now,
+  log,
+  ...options,
+});
+
+// Hourly check (event schedule) for phases that wait although their CI run has ended, e.g. because its event was
+// lost. Returns the event of the first one; the next check finds the others. Phases that wait too long fail.
+async function overdueEvent(payload) {
+  const names = parseChecks(process.env.AI_CI_CHECKS);
+  if (!names.length) return null;
+  for (const nr of CI_PHASES.flatMap((phase) => github.openIssuesWithLabel(labelFor(phase)))) {
+    try {
+      const event = waitingEvent(payload, nr);
+      if (!event) continue;
+      const sha = remoteSha(branchFor(nr));
+      if (!sha || !(await ciRunning(names, sha, { missingMs: 0 }))) {
+        log(`#${nr} waits although CI is not running (any more)`);
+        // A schedule has no sender. The phase was marked by an authorized event.
+        return { ...event, sender: { login: github.currentUser() } };
+      }
+      const { body } = getIssue(nr);
+      const state = readState(body);
+      if (!waitedTooLong(state.waitingSince, Date.now())) continue;
+      const plan = planFinish(state, state.waitingForCi, {
+        ok: false,
+        error: `No agent was started: CI was not finished after ${MAX_CI_WAIT_HOURS} hours (${names.join(', ')}). Check that the runner of the CI job is online`,
+      });
+      github.setIssueBody(nr, withStatus(writeState(body, plan.state), nr, plan.state));
+      github.comment(nr, plan.failureComment);
+      github.swapLabels(nr, plan.removeLabel, plan.addLabel);
+      log(`#${nr} waited too long for CI, marked as failed`);
+    } catch (e) {
+      log(`could not check #${nr}: ${e.message}`);
+    }
+  }
+  return null;
+}
+
+// Reviewers do not hold the runner while CI is running: the phase is marked as waiting, and the end of the CI
+// workflow (event workflow_run) starts it. Returns the reason why no agent starts now, or null to start it.
+async function deferForCi(phase, issue) {
+  const names = parseChecks(process.env.AI_CI_CHECKS);
+  if (!names.length || !CI_PHASES.includes(phase)) return null;
+  const mark = (waiting) => {
+    const body = issueBody(issue);
+    const { waitingForCi, waitingSince, ...state } = readState(body) ?? {};
+    if (waiting === (waitingForCi ?? null)) return;
+    const next = waiting ? { ...state, waitingForCi: waiting, waitingSince: new Date().toISOString() } : state;
+    github.setIssueBody(issue, withStatus(writeState(body, next), issue, next));
+  };
+  const sha = remoteSha(branchFor(issue));
+  const running = () => ciRunning(names, sha);
+  // Without a state there is no place for the mark: then the run action waits.
+  if (!readState(issueBody(issue))) return null;
+  if (sha && await running()) {
+    mark(phase);
+    // CI may have finished before the mark was set; its event then found nothing to continue.
+    if (await running()) return `${phase} waits for CI, it starts when CI has finished`;
+    if (readState(issueBody(issue))?.waitingForCi !== phase) return `${phase} was already started by the end of CI`;
+  }
+  mark(null);
+  return null;
+}
+
+async function cmdRoute() {
+  let payload = eventPayload();
+  let decision;
+  if (['workflow_run', 'schedule'].includes(eventName())) {
+    let event = null;
+    if (eventName() === 'schedule') {
+      event = await overdueEvent(payload);
+    } else {
+      const nr = issueOfCiRun(payload);
+      if (nr) event = waitingEvent(payload, nr);
+    }
+    if (event) keepEvent(event);
+    decision = event ? route('issues', event) : { action: 'skip', reason: 'no phase to continue after CI' };
+    payload = event ?? payload;
+  } else {
+    decision = route(eventName(), payload);
+  }
 
   if (decision.action !== 'skip' && process.env.AI_SKIP_PERMISSION !== '1') {
     const login = payload.sender?.login;
@@ -80,9 +177,19 @@ function cmdRoute() {
     }
     if (!TRUSTED.includes(level)) decision = { action: 'skip', reason: `sender ${login} has permission "${level}"` };
   }
+  const issue = payload.issue?.number ?? '';
+  if (decision.action === 'run') {
+    let waiting = null;
+    try {
+      waiting = await deferForCi(decision.phase, issue);
+    } catch (e) {
+      // Then the run action waits for CI on the runner.
+      log(`could not let ${decision.phase} wait for CI: ${e.message}`);
+    }
+    if (waiting) decision = { action: 'skip', reason: waiting };
+  }
   if (decision.reason) log(`skip: ${decision.reason}`);
 
-  const issue = payload.issue?.number ?? '';
   const role = decision.phase ? ROLES[decision.phase] : null;
   output({
     action: decision.action,

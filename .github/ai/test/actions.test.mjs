@@ -112,3 +112,18 @@ test('bug issue template asks for the bug criteria and never starts the AI itsel
   for (const id of ['reproduction', 'expected', 'actual', 'environment']) assert.match(y, new RegExp(`id: ${id}\\n`), id);
   assert.equal(y.match(/required: true/g).length, 4);
 });
+
+test('a reviewer can wait for CI without holding the runner', () => {
+  const route = read('route/action.yml');
+  assert.match(route, /\n  ci_checks:\n(?:.*\n)+?    default: ''\n/);
+  assert.ok(route.includes('AI_CI_CHECKS: ${{ inputs.ci_checks }}'));
+  assert.ok(route.includes('CI_TOKEN: ${{ github.token }}'));
+  // The run action routes the same event again and must not let the phase wait a second time.
+  const step = read('run/action.yml').split('- name: Check preconditions')[0].split('- name: Route event')[1];
+  assert.doesNotMatch(step, /AI_CI_CHECKS/);
+  const y = read('templates/workflows/ai-development.yml');
+  assert.match(y, /# workflow_run:\n/);
+  assert.match(y, /# schedule:\n/);
+  assert.match(y, /group: \$\{\{ github\.event_name == 'workflow_run' && format\('ai-ci-/);
+  assert.match(y, /if: github\.event_name != 'workflow_run' \|\| startsWith\(github\.event\.workflow_run\.head_branch, 'ai\/issue-'\)/);
+});

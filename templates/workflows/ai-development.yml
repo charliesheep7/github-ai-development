@@ -3,7 +3,9 @@
 # Everything else (orchestration, role prompts) comes from github-ai-development.
 name: AI Development
 run-name: >-
-  ${{ format('#{0} {1} · {2}', github.event.issue.number,
+  ${{ github.event_name == 'workflow_run' && format('CI finished · {0}', github.event.workflow_run.head_branch) ||
+  github.event_name == 'schedule' && 'Check waiting reviewers' ||
+  format('#{0} {1} · {2}', github.event.issue.number,
   github.event_name == 'issue_comment' && 'Comment' ||
   github.event.action == 'closed' && 'Chain' ||
   github.event.label.name == 'ai-development' && 'Init' ||
@@ -21,9 +23,17 @@ on:
     types: [labeled, closed]
   issue_comment:
     types: [created]
+  # Only with ci_checks: starts a reviewer that waits for CI. Name every workflow with a job from ci_checks.
+  # workflow_run:
+  #   workflows: [Tests]
+  #   types: [completed]
+  # Finds reviewers that still wait although their CI run has ended, and ends waiting after 4 hours.
+  # schedule:
+  #   - cron: '23 * * * *'
 
 concurrency:
-  group: ai-issue-${{ github.event.issue.number }}
+  # CI runs have their own group: a new run replaces the waiting one of its group, which could be a comment.
+  group: ${{ github.event_name == 'workflow_run' && format('ai-ci-{0}', github.event.workflow_run.head_branch) || github.event_name == 'schedule' && 'ai-ci-check' || format('ai-issue-{0}', github.event.issue.number) }}
   cancel-in-progress: false
 
 permissions:
@@ -31,6 +41,7 @@ permissions:
 
 jobs:
   ai:
+    if: github.event_name != 'workflow_run' || startsWith(github.event.workflow_run.head_branch, 'ai/issue-')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -38,6 +49,9 @@ jobs:
         uses: derlarsschneider/github-ai-development/route@v2
         with:
           github_token: ${{ secrets.AI_PAT }}
+          # The same names as in ci_checks below:
+          # ci_checks: |
+          #   Full test suite
 
       # --- Project environment: replace with your own setup (runs only when an agent runs) ---
       # Example for Flutter. Use any setup action, `services:` or `run:` steps your project needs.
@@ -64,8 +78,8 @@ jobs:
             flutter analyze
             flutter test
           # Heavy test suites can run in CI on another runner instead (job names, one per line). Then leave them out
-          # of checks; the reviewers wait for the jobs and get the results. Also set the permissions
-          # "checks: read" and "actions: read" above.
+          # of checks; the reviewers start after the jobs and get the results. Also set ci_checks of route, the trigger
+          # workflow_run and the permissions "checks: read" and "actions: read" above.
           # ci_checks: |
           #   Full test suite
           # Bugs (label "bug") with a complete reproduction may start without /approve:

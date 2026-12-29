@@ -18,6 +18,30 @@ export function bugMode(payload, optIn) {
   return { bug, skipApproval: bug && optIn === 'true' };
 }
 
+// A CI workflow has finished (event workflow_run): the number of the issue whose branch it tested, otherwise null.
+// Only pull requests from this repository count, a fork can use any branch name.
+export function issueOfCiRun(payload) {
+  const run = payload?.workflow_run;
+  if (payload?.action !== 'completed' || run?.event !== 'pull_request') return null;
+  if (!run.head_repository?.full_name || run.head_repository.full_name !== payload.repository?.full_name) return null;
+  const match = /^ai\/issue-(\d+)$/.exec(run.head_branch ?? '');
+  return match ? Number(match[1]) : null;
+}
+
+// The event that continues the phase an issue waits with (state.waitingForCi), as if its label had just been set.
+// null: the issue does not wait for CI (any more).
+export function eventAfterCi(payload, nr, { labels, state, open }) {
+  const phase = state?.waitingForCi;
+  if (!open || !phase || !labels.includes(`ai:${phase}`)) return null;
+  return {
+    action: 'labeled',
+    label: { name: `ai:${phase}` },
+    issue: { number: nr, labels: labels.map((name) => ({ name })) },
+    sender: payload.sender,
+    repository: payload.repository,
+  };
+}
+
 const skip = (reason) => ({ action: 'skip', reason });
 
 export function route(eventName, payload) {
