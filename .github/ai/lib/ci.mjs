@@ -62,6 +62,27 @@ export async function waitForChecks(names, { fetchRuns, sleep, now, waitMs, miss
   }
 }
 
+// For the route action: should the phase start now, or wait for CI without holding the runner?
+// true: a check is still queued or running. Everything else (results, no usable result, no answer) is
+// handled by the run action. A check that does not exist yet gets a moment: it may just have been triggered.
+export async function ciStillRunning(names, { fetchRuns, sleep, now, missingMs = 2 * 60_000, pollMs = 10_000, log = () => {} }) {
+  const start = now();
+  for (;;) {
+    let state = null;
+    try {
+      const current = evaluateChecks(names, fetchRuns());
+      state = current.state;
+      log(`CI checks: ${current.results.map((r) => `${r.name}: ${r.conclusion ?? r.result}`).join(', ')}`);
+    } catch (e) {
+      log(`could not read the CI checks: ${e.message}`);
+      return false;
+    }
+    if (state !== 'missing') return state === 'pending';
+    if (now() - start >= missingMs) return false;
+    await sleep(pollMs);
+  }
+}
+
 // End of a job log, without timestamps and colors.
 export function logExcerpt(text, { lines = 200, chars = 12_000 } = {}) {
   return (text ?? '')

@@ -23,7 +23,7 @@ export function renderStatus({ state, branch, pr }) {
     '---',
     '## 🤖 AI Status',
     '',
-    `**Phase:** ${phaseDisplay(state.phase)}  `,
+    `**Phase:** ${phaseDisplay(state.phase)}${state.waitingForCi === state.phase ? ' (waiting for CI)' : ''}  `,
     `**Iteration:** ${state.iteration} / ${MAX_ITERATIONS}  `,
     `**Branch:** \`${branch}\`  `,
     `**Pull Request:** ${pr ? `#${pr}` : '–'}`,
