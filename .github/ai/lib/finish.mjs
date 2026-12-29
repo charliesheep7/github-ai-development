@@ -14,7 +14,7 @@ const failure = (message, wip) => `${AGENT_MARKER}\n⚠️ **AI Development stop
 // `wip` ({ branch, sha }) is set when the workflow saved the changes of an interrupted run.
 export function planFinish(state, phase, result, { wip = null, skipApproval = false } = {}) {
   // The phase has run, so it no longer waits for CI.
-  const { waitingForCi, ...current } = { ...DEFAULT_STATE, ...state };
+  const { waitingForCi, waitingSince, ...current } = { ...DEFAULT_STATE, ...state };
   const removeLabel = labelFor(phase);
   const fail = (message) => ({
     state: { ...current, phase: 'failed' },

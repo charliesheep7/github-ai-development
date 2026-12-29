@@ -123,6 +123,7 @@ test('a reviewer can wait for CI without holding the runner', () => {
   assert.doesNotMatch(step, /AI_CI_CHECKS/);
   const y = read('templates/workflows/ai-development.yml');
   assert.match(y, /# workflow_run:\n/);
+  assert.match(y, /# schedule:\n/);
   assert.match(y, /group: \$\{\{ github\.event_name == 'workflow_run' && format\('ai-ci-/);
   assert.match(y, /if: github\.event_name != 'workflow_run' \|\| startsWith\(github\.event\.workflow_run\.head_branch, 'ai\/issue-'\)/);
 });

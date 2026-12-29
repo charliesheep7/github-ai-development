@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ciStillRunning } from '../lib/ci.mjs';
+import { ciStillRunning, waitedTooLong } from '../lib/ci.mjs';
 import { issueOfCiRun, eventAfterCi } from '../lib/route.mjs';
 import { planFinish } from '../lib/finish.mjs';
 import { renderStatus } from '../lib/status.mjs';
@@ -61,16 +61,17 @@ test('running CI is recognized; a check that never appears or an error is left t
 });
 
 test('the end of a phase clears the mark, the status shows it', () => {
-  const state = { phase: 'review', iteration: 1, resume: null, waitingForCi: 'review' };
+  const state = { phase: 'review', iteration: 1, resume: null, waitingForCi: 'review', waitingSince: 'x' };
   for (const result of [{ ok: true, status: 'approved' }, { ok: false, error: 'x' }]) {
-    assert.ok(!('waitingForCi' in planFinish(state, 'review', result).state));
+    const { state: next } = planFinish(state, 'review', result);
+    assert.ok(!('waitingForCi' in next) && !('waitingSince' in next));
   }
   assert.match(renderStatus({ state, branch: 'b', pr: 1 }), /Reviewer \(waiting for CI\)/);
   assert.doesNotMatch(renderStatus({ state: { ...state, phase: 'develop' }, branch: 'b', pr: 1 }), /waiting for CI/);
 });
 
 // Runs `route` with a fake gh that keeps the issue in a file. `checks`: answers for the check runs, one per call.
-function cli({ event, eventName, checks, waiting, labels = ['ai:review'], ciChecks = 'Suite', permission = 'write', onSecondCheck = '', again = false }) {
+function cli({ event, eventName, checks, waiting, since = new Date().toISOString(), labels = ['ai:review'], ciChecks = 'Suite', permission = 'write', onSecondCheck = '', again = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'ai-defer-'));
   try {
     const file = (f) => join(dir, f);
@@ -82,7 +83,7 @@ function cli({ event, eventName, checks, waiting, labels = ['ai:review'], ciChec
     git('update-ref', 'refs/remotes/origin/ai/issue-7', sha);
     const state = { phase: 'review', iteration: 2, resume: null, next: 9 };
     const body = (s) => writeState(initAiBlock('Text', 'ai/issue-7'), s);
-    writeFileSync(file('body.md'), body(waiting ? { ...state, waitingForCi: waiting } : state));
+    writeFileSync(file('body.md'), body(waiting ? { ...state, waitingForCi: waiting, waitingSince: since } : state));
     writeFileSync(file('unmarked.md'), body(state));
     checks.forEach((c, i) => writeFileSync(file(`check${i + 1}`), JSON.stringify(c)));
     writeFileSync(file('event.json'), JSON.stringify(event));
@@ -97,7 +98,10 @@ else if (args.includes('check-runs')) {
   fs.writeFileSync(at('n'), String(n));
   if (n === 2 && ${JSON.stringify(onSecondCheck)}) fs.copyFileSync(at(${JSON.stringify(onSecondCheck)}), at('body.md'));
   console.log(fs.readFileSync(at('check' + Math.min(n, ${checks.length})), 'utf8'));
-} else if (args.startsWith('issue view')) {
+} else if (args.startsWith('issue list')) console.log(args.includes('--label ' + ${JSON.stringify(labels[0])}) ? '[{"number":7}]' : '[]');
+else if (args.startsWith('api user')) console.log('bot');
+else if (args.startsWith('issue comment')) fs.appendFileSync(at('log'), 'COMMENT ' + fs.readFileSync(0, 'utf8') + '\\n');
+else if (args.startsWith('issue view')) {
   console.log(JSON.stringify({ body: fs.readFileSync(at('body.md'), 'utf8'), labels: ${JSON.stringify(labels.map((name) => ({ name })))}, state: 'OPEN', author: { login: 'me' } }));
 } else if (args.startsWith('issue edit') && args.includes('--body-file')) fs.writeFileSync(at('body.md'), fs.readFileSync(0, 'utf8'));
 `, { mode: 0o755 });
@@ -130,7 +134,9 @@ const finished = { eventName: 'workflow_run', event: ciRun() };
 test('cli: while CI runs no agent starts, and the issue remembers the phase', () => {
   const r = cli({ ...labeled(), checks: [QUEUED] });
   assert.equal(r.run, 'false');
-  assert.deepEqual(r.state, { phase: 'review', iteration: 2, resume: null, next: 9, waitingForCi: 'review' });
+  const { waitingSince, ...state } = r.state;
+  assert.deepEqual(state, { phase: 'review', iteration: 2, resume: null, next: 9, waitingForCi: 'review' });
+  assert.ok(Date.now() - Date.parse(waitingSince) < 60_000);
   assert.match(r.body, /Reviewer \(waiting for CI\)/);
   assert.match(r.log, new RegExp(`^wf api .*commits/${r.sha}/check-runs`, 'm'));
   assert.doesNotMatch(r.log, /--(add|remove)-label/);
@@ -173,6 +179,44 @@ test('cli: CI that finishes while the mark is being set starts the phase exactly
   assert.equal(own.state.waitingForCi, undefined);
   // The job for the end of CI was faster and has taken the mark.
   assert.equal(cli({ ...labeled(), checks: [QUEUED, SUCCESS], onSecondCheck: 'unmarked.md' }).run, 'false');
+});
+
+const hourly = { eventName: 'schedule', event: { schedule: '23 * * * *', repository: { full_name: 'o/r' } } };
+const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+
+test('waiting ends after four hours; without a start time it never does', () => {
+  assert.equal(waitedTooLong(hoursAgo(3.9), Date.now()), false);
+  assert.equal(waitedTooLong(hoursAgo(4.1), Date.now()), true);
+  assert.equal(waitedTooLong(undefined, Date.now()), false);
+});
+
+test('cli: the hourly check starts a phase whose CI has ended, also for the later steps of the job', () => {
+  for (const [phase, checks] of [['review', [SUCCESS]], ['security', [check('completed', 'cancelled')]]]) {
+    const r = cli({ ...hourly, checks, waiting: phase, labels: [`ai:${phase}`], since: hoursAgo(9), again: true });
+    for (const step of [r, r.second]) assert.deepEqual([step.run, step.phase, step.issue], ['true', phase, '7']);
+    assert.equal(r.state.waitingForCi, undefined);
+    assert.match(r.log, /collaborators\/bot\/permission/);
+    assert.doesNotMatch(r.log, /COMMENT|-label ai:failed/);
+  }
+});
+
+test('cli: the hourly check leaves running CI alone until the limit, then the issue fails with a reason', () => {
+  const early = cli({ ...hourly, checks: [QUEUED], waiting: 'review', since: hoursAgo(3) });
+  assert.equal(early.run, 'false');
+  assert.equal(early.state.waitingForCi, 'review');
+  assert.doesNotMatch(early.log, /issue edit|COMMENT/);
+  const late = cli({ ...hourly, checks: [QUEUED], waiting: 'review', since: hoursAgo(5) });
+  assert.equal(late.run, 'false');
+  assert.deepEqual(late.state, { phase: 'failed', iteration: 2, resume: null, next: 9 });
+  assert.match(late.log, /COMMENT <!-- ai-agent -->[\s\S]*not finished after 4 hours \(Suite\)/);
+  assert.match(late.log, /--remove-label ai:review[\s\S]*--add-label ai:failed/);
+});
+
+test('cli: the hourly check ignores issues that do not wait and does nothing without ci_checks', () => {
+  assert.equal(cli({ ...hourly, checks: [SUCCESS] }).run, 'false');
+  const off = cli({ ...hourly, checks: [SUCCESS], waiting: 'review', ciChecks: '' });
+  assert.equal(off.run, 'false');
+  assert.equal(off.log, '');
 });
 
 test('cli: without ci_checks and for other phases nothing changes', () => {

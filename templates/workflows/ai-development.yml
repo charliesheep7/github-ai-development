@@ -4,6 +4,7 @@
 name: AI Development
 run-name: >-
   ${{ github.event_name == 'workflow_run' && format('CI finished · {0}', github.event.workflow_run.head_branch) ||
+  github.event_name == 'schedule' && 'Check waiting reviewers' ||
   format('#{0} {1} · {2}', github.event.issue.number,
   github.event_name == 'issue_comment' && 'Comment' ||
   github.event.action == 'closed' && 'Chain' ||
@@ -26,10 +27,13 @@ on:
   # workflow_run:
   #   workflows: [Tests]
   #   types: [completed]
+  # Finds reviewers that still wait although their CI run has ended, and ends waiting after 4 hours.
+  # schedule:
+  #   - cron: '23 * * * *'
 
 concurrency:
   # CI runs have their own group: a new run replaces the waiting one of its group, which could be a comment.
-  group: ${{ github.event_name == 'workflow_run' && format('ai-ci-{0}', github.event.workflow_run.head_branch) || format('ai-issue-{0}', github.event.issue.number) }}
+  group: ${{ github.event_name == 'workflow_run' && format('ai-ci-{0}', github.event.workflow_run.head_branch) || github.event_name == 'schedule' && 'ai-ci-check' || format('ai-issue-{0}', github.event.issue.number) }}
   cancel-in-progress: false
 
 permissions:

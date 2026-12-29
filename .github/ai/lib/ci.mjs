@@ -3,6 +3,13 @@
 const RUNNING = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 const FAILED = new Set(['failure', 'timed_out']);
 
+// A phase that still waits for unfinished CI after this time is marked as failed (hourly check, event schedule).
+export const MAX_CI_WAIT_HOURS = 4;
+
+export function waitedTooLong(since, now) {
+  return now - Date.parse(since) > MAX_CI_WAIT_HOURS * 3_600_000;
+}
+
 // Only the reviewers need the results; Developer and Tester do not wait for CI.
 export const CI_PHASES = ['review', 'security'];
 

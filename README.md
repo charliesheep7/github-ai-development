@@ -420,12 +420,14 @@ on:
   workflow_run:
     workflows: [Tests]  # jeder Workflow mit einem Job aus ci_checks
     types: [completed]
+  schedule:
+    - cron: '23 * * * *'
 ```
 
 - Läuft die CI noch, endet der Job sofort, ohne Setup und ohne Agent. Das Issue behält sein Label, und der AI Status zeigt „waiting for CI“.
 - Ist der CI-Workflow fertig, startet die wartende Phase. Das gilt auch, wenn er abgebrochen wurde: Dann bekommt das Issue wie oben `ai:failed`.
-- Startet sie nicht (z. B. weil der Lauf nie zu Ende kam), das Label der Phase entfernen und wieder setzen.
-- `workflow_run` wirkt erst, wenn die Workflow-Datei auf dem Standard-Branch liegt. Die eigene `concurrency`-Gruppe und die `if`-Bedingung aus der [Vorlage](templates/workflows/ai-development.yml) übernehmen. Sonst kann das Ende der CI einen wartenden Kommentar verdrängen.
+- Die stündliche Kontrolle (`schedule`) fängt Ausfälle ab: Wartet ein Issue noch, obwohl die CI fertig ist, startet sie die Phase. Pro Kontrolle ist das höchstens eine. Läuft die CI nach 4 Stunden immer noch nicht oder nicht zu Ende (z. B. weil ihr Runner aus ist), bekommt das Issue `ai:failed` mit Begründung.
+- `workflow_run` und `schedule` wirken erst, wenn die Workflow-Datei auf dem Standard-Branch liegt. Die eigene `concurrency`-Gruppe und die `if`-Bedingung aus der [Vorlage](templates/workflows/ai-development.yml) übernehmen. Sonst kann das Ende der CI einen wartenden Kommentar verdrängen.
 
 Voraussetzungen:
 
